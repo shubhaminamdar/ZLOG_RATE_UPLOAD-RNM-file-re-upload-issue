@@ -1,0 +1,278 @@
+================================================================================
+           CODE CORRECTION - POSI GUARD FIX IN FILL_DEF_SCALE
+================================================================================
+  Program    : ZLOG_RATE_UPLOAD_E_P_CLS (314560)
+  Form       : FILL_DEF_SCALE
+  Date       : 18-02-2026
+  Error      : "Field VL01(5) is not an input field row number - 2"
+  Fix Scope  : ONLY reupload p_scen = 'G' (p_chng = 'X')
+  Block      : ELSE block only (first block for E/O is NOT changed)
+================================================================================
+
+  IMPORTANT: Normal upload works for all scenarios. This fix ONLY restricts
+  POSI during reupload with p_scen = 'G'. All other behavior is UNCHANGED.
+
+  SINGLE CHANGE: Wrap POSI BDC block with:
+    IF ( p_chng IS INITIAL OR p_scen NE 'G' )
+       OR ( lw_sclvl MOD 7 = 1 AND lw_sclvl GT 1 ).
+
+  This means:
+  - Normal upload     -> p_chng IS INITIAL = TRUE  -> POSI fires (UNCHANGED)
+  - Reupload non-G    -> p_scen NE 'G'    = TRUE  -> POSI fires (UNCHANGED)
+  - Reupload G        -> checks MOD 7 = 1 AND GT 1 -> POSI only at 8,15,22...
+
+================================================================================
+
+  --- CURRENT CODE (DEFECTIVE) - ELSE block, after scale formatting ------
+
+      ENDIF.
+
+      PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+      PERFORM bdc_field       USING 'BDC_OKCODE'
+                                    '=POSI'.
+      PERFORM bdc_field       USING 'BDC_CURSOR'
+                                    'VL01(01)'.
+      PERFORM bdc_dynpro      USING 'SAPLWMMB' '0200'.
+      PERFORM bdc_field       USING 'BDC_CURSOR'
+                                    'Y_CHAR_VAL'.
+      PERFORM bdc_field       USING 'BDC_OKCODE'
+                                    '=ENTR'.
+*    PERFORM bdc_field       USING 'X_CHAR_VAL'
+*                                  'AMOUNT'.
+      PERFORM bdc_field       USING 'Y_CHAR_VAL' lw_val_tmp."lw_scaval_9.
+      PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+      PERFORM bdc_field       USING 'BDC_OKCODE'
+                                    '/00'.
+*      ENDIF.
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+
+  --- CORRECTED CODE -----------------------------------------------------
+
+      ENDIF.
+
+*>>>>> START FIX: Guard POSI for reupload p_scen = 'G' only <<<<<
+      IF ( p_chng IS INITIAL OR p_scen NE 'G' )
+         OR ( lw_sclvl MOD 7 = 1 AND lw_sclvl GT 1 ).
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '=POSI'.
+        PERFORM bdc_field       USING 'BDC_CURSOR'
+                                      'VL01(01)'.
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '0200'.
+        PERFORM bdc_field       USING 'BDC_CURSOR'
+                                      'Y_CHAR_VAL'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '=ENTR'.
+*    PERFORM bdc_field       USING 'X_CHAR_VAL'
+*                                  'AMOUNT'.
+        PERFORM bdc_field       USING 'Y_CHAR_VAL' lw_val_tmp."lw_scaval_9.
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '/00'.
+      ENDIF.
+*>>>>> END FIX <<<<<
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+
+
+================================================================================
+  COMPLETE CORRECTED ELSE BLOCK OF FILL_DEF_SCALE
+  (Only this block is changed - first block for E/O remains as-is)
+================================================================================
+
+  ELSE.
+
+    lw_sclvl = lp_filed+6(2).
+
+    UNASSIGN: <gv_scaval_f> , <gv_catyp> ." pwc_071 02.09.2015 added
+
+    " ( Pwc_071 13.04.2016
+    IF gw_t685a-mdflg EQ '1' "single dimentional
+      AND gw_indi EQ '4'
+      AND lw_sclvl GT 8
+      AND p_scen EQ 'G'. "RIL POL
+
+      IF  lp_scrfld+5(2) EQ '01'.
+*        gw_incr = abap_true.
+      ENDIF.
+
+      IF gw_incr EQ abap_true.
+*      lw_sclvl = lw_sclvl + 1.
+      ENDIF.
+    ENDIF.
+    " ) pwc_071 13.04.2016
+
+*  IF lw_sclvl MOD 8 = 0 * pwc_071 02.09.2015 commented
+
+* + pwc_071 02.09.2015 added
+    IF (  lw_sclvl GE 8 AND p_chng IS NOT INITIAL )
+      OR ( lw_sclvl MOD 7 = 1 ).
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+                             WITH KEY zfield = lp_filed
+                             BINARY SEARCH.
+      IF sy-subrc NE 0.
+        RETURN.
+      ENDIF.
+
+      READ TABLE gt_vfscah_2 INTO gw_vfscah_2
+                             WITH KEY scaid = gw_scalid
+                             BINARY SEARCH.
+      IF sy-subrc = 0.
+        " Temp Table Creation
+        IF gw_vfscah_2-scabas = 'E'.
+          gw_vfscah_2-scabas = 'D'.
+        ENDIF.
+
+        CONCATENATE 'VFSCAI' gw_vfscah_2-scabas INTO lw_table.
+        CREATE DATA lr_data TYPE TABLE OF (lw_table).
+        ASSIGN lr_data->* TO <lfs_scl_temp>.
+        IF <lfs_scl_temp> IS NOT ASSIGNED.
+          RETURN.
+        ENDIF.
+        " To assign values to temp table
+        CONCATENATE 'GT_VFSCAI' gw_vfscah_2-scabas INTO lw_itab.
+        ASSIGN (lw_itab) TO <lfs_scl_itab>.
+        IF <lfs_scl_itab> IS NOT ASSIGNED.
+          RETURN.
+        ENDIF.
+
+        " Deleting Scale value not equal to current from temp itab
+        <lfs_scl_temp> = <lfs_scl_itab>.
+        CONCATENATE 'SCAID NE' 'GW_SCALID' INTO lw_where SEPARATED BY ''.
+        DELETE <lfs_scl_temp> WHERE (lw_where).
+        CLEAR lw_where.
+        CONCATENATE 'SCAVAL' gw_vfscah_2-scabas INTO lw_where SEPARATED BY '_'.
+        SORT <lfs_scl_temp> BY (lw_where) .
+
+        " ( pwc_071 13.04.2016
+        IF gw_incr EQ abap_true.
+          READ TABLE <lfs_scl_temp> ASSIGNING <lfs_scl_wa> INDEX lw_sclvl - 1.
+          IF sy-subrc NE 0.
+            RETURN.
+          ENDIF.
+        ELSE.
+          " ) pwc_071 13.04.2016
+          READ TABLE <lfs_scl_temp> ASSIGNING <lfs_scl_wa> INDEX lw_sclvl.
+          IF sy-subrc NE 0.
+            RETURN.
+          ENDIF.
+        ENDIF. "pwc_071 13.04.2016
+        UNASSIGN <lfs_value>.
+        ASSIGN COMPONENT lw_where OF STRUCTURE <lfs_scl_wa> TO <lfs_value>.
+        IF <lfs_value> IS NOT ASSIGNED.
+          RETURN.
+        ENDIF.
+
+        UNASSIGN <lfs_catyp>.
+        ASSIGN COMPONENT 'CATYP' OF STRUCTURE <lfs_scl_wa> TO <lfs_catyp>.
+        IF sy-subrc NE 0.
+          RETURN.
+        ENDIF.
+
+* + pwc_071 02.09.2015 added
+        ASSIGN <lfs_value> TO <gv_scaval_f> .
+        ASSIGN <lfs_catyp> TO <gv_catyp>.
+* - pwc_071 02.09.2015 added
+
+        lw_scaval_9 = <lfs_value>.
+
+*******************************
+        CLEAR:lw_val_tmp,gw_mesur,l_len1,gv_scuof,lv_tscalen.
+        READ TABLE gt_mesur INTO gw_mesur
+        WITH KEY scaid = gw_scalid BINARY SEARCH.
+        IF sy-subrc = 0.
+          l_len1 = strlen( lv_min ).
+          gv_scuof = gw_mesur-scuof.
+          lv_tscalen = gw_mesur-tscalen.
+*          BREAK-POINT.
+          IF l_len1 < lv_tscalen.
+            l_len1 = lv_tscalen.
+          ENDIF.
+          ASSIGN lw_val_tmp+0(l_len1) TO <c_atwrt>.
+          l_len1 = l_len1 + 1.
+          ASSIGN lw_val_tmp+l_len1(1) TO <c_atwrt_catyp>.
+          ASSIGN <lfs_value> TO <l_val>.
+          WRITE <l_val> TO <c_atwrt> UNIT gv_scuof.
+          WRITE <lfs_catyp> TO <c_atwrt_catyp>.
+        ENDIF.
+        IF <c_atwrt> IS ASSIGNED.UNASSIGN <c_atwrt>.ENDIF.
+        IF <c_atwrt_catyp> IS ASSIGNED.UNASSIGN <c_atwrt_catyp>.ENDIF.
+***********************************
+*        CONCATENATE lw_scaval_9 <lfs_catyp> INTO lw_scaval_9 SEPARATED BY ' '.
+
+      ENDIF.
+
+*>>>>> START FIX: Guard POSI for reupload p_scen = 'G' only <<<<<
+*     Normal upload: p_chng IS INITIAL = TRUE  -> POSI fires (UNCHANGED)
+*     Reupload non-G: p_scen NE 'G'   = TRUE  -> POSI fires (UNCHANGED)
+*     Reupload G: both FALSE -> POSI only at page boundaries (8,15,22...)
+      IF ( p_chng IS INITIAL OR p_scen NE 'G' )
+         OR ( lw_sclvl MOD 7 = 1 AND lw_sclvl GT 1 ).
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '=POSI'.
+        PERFORM bdc_field       USING 'BDC_CURSOR'
+                                      'VL01(01)'.
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '0200'.
+        PERFORM bdc_field       USING 'BDC_CURSOR'
+                                      'Y_CHAR_VAL'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '=ENTR'.
+*    PERFORM bdc_field       USING 'X_CHAR_VAL'
+*                                  'AMOUNT'.
+        PERFORM bdc_field       USING 'Y_CHAR_VAL' lw_val_tmp."lw_scaval_9.
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '/00'.
+      ENDIF.
+*>>>>> END FIX <<<<<
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+                             WITH KEY zfield = lp_filed
+                             BINARY SEARCH.
+      IF sy-subrc = 0 AND gw_colm_map-zcolno IS NOT INITIAL.
+        ASSIGN COMPONENT gw_colm_map-zcolno OF STRUCTURE lp_upload TO <lfs_value>.
+
+* + pwc_071 02.09.2015 added
+        IF p_chng IS NOT INITIAL.
+          PERFORM change_input USING lp_filed  lp_scrfld
+                               CHANGING <lfs_value>.
+        ENDIF.
+* - pwc_071 02.09.2015 added
+
+        IF <lfs_value> IS NOT INITIAL.
+
+          PERFORM bdc_field       USING lp_scrfld
+                                        <lfs_value>.
+        ENDIF.
+      ENDIF.
+
+    ELSE.
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+                             WITH KEY zfield = lp_filed
+                             BINARY SEARCH.
+      IF sy-subrc = 0 AND gw_colm_map-zcolno IS NOT INITIAL.
+        ASSIGN COMPONENT gw_colm_map-zcolno OF STRUCTURE lp_upload TO <lfs_value>.
+* + pwc_071 02.09.2015 added
+        IF p_chng IS NOT INITIAL.
+
+          PERFORM change_input USING lp_filed lp_scrfld
+                               CHANGING <lfs_value>.
+        ENDIF.
+* - pwc_071 02.09.2015 added
+
+        IF <lfs_value> IS NOT INITIAL.
+
+          PERFORM bdc_field       USING lp_scrfld
+                                        <lfs_value>.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+
+================================================================================
+                         END OF CODE CORRECTION
+================================================================================

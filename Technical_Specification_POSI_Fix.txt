@@ -1,0 +1,241 @@
+================================================================================
+            TECHNICAL SPECIFICATION - DEFECT CORRECTION
+================================================================================
+
+1. GENERAL INFORMATION
+================================================================================
+  Program Number       : 314560
+  Program Name         : ZLOG_RATE_UPLOAD_E_P_CLS
+  Title                : Rate Upload From Emptoris Team
+  Transaction Code     : XK15
+  Class                : LCL_RATE_UPLOAD
+  Module               : SD (Sales & Distribution) - Pricing / Condition Records
+  Object Type          : Include / Local Class Implementation
+  Priority             : High
+  Date                 : 18-02-2026
+
+2. DEFECT DESCRIPTION
+================================================================================
+  Error Message  : "Field VL01(5) is not an input field row number - 2"
+  Scenario       : ONLY Reupload with p_scen = 'G' (RIL G BOL)
+  Parameters     : p_scen = 'G', p_chng = 'X' (Reupload checkbox ticked)
+  Affected Form  : FILL_DEF_SCALE (ELSE block only)
+  Working Cases  : Normal upload (p_chng is initial) works for ALL scenarios
+                   Reupload for other scenarios (E, O, P, F) - not reported
+
+  IMPORTANT: Normal upload is currently working correctly for ALL scenarios
+  with the existing unconditional POSI. The fix must NOT change normal upload
+  behavior in any way.
+
+3. ROOT CAUSE ANALYSIS
+================================================================================
+  The error occurs in the FORM routine FILL_DEF_SCALE, specifically in the
+  ELSE block which handles p_scen = 'G' (and other non-E/O scenarios).
+
+  The SAP screen table control displays 7 rows per page (VL01(01) to VL01(07)).
+  When more than 7 scale levels exist, the POSI BDC command scrolls to the
+  next page.
+
+  3.1 Why Normal Upload Works:
+  -------------------------------------------
+  For normal upload (p_chng is initial), the outer condition:
+      IF ( lw_sclvl GE 8 AND p_chng IS NOT INITIAL )
+        OR ( lw_sclvl MOD 7 = 1 ).
+
+  Simplifies to: lw_sclvl MOD 7 = 1
+  Triggers at levels: 1, 8, 15, 22, 29...
+
+  POSI fires unconditionally within this block, which means it fires at
+  1, 8, 15, 22... This works correctly because these ARE the page boundaries
+  (the outer IF already limits entry to the right levels).
+
+  3.2 Why Reupload p_scen = 'G' Fails:
+  -------------------------------------------
+  For reupload (p_chng = 'X'), the outer condition becomes:
+      (lw_sclvl GE 8 AND TRUE) OR (lw_sclvl MOD 7 = 1)
+      = lw_sclvl GE 8 OR lw_sclvl MOD 7 = 1
+
+  This triggers at levels: 1, 8, 9, 10, 11, 12, 13, 14, 15, 16...
+
+  POSI fires unconditionally at ALL of these levels. But POSI should only
+  fire at page boundaries (8, 15, 22...). The excess POSI calls at levels
+  9, 10, 11, 12, 13, 14 cause incorrect table positioning, making VL01(05)
+  unavailable as an input field on the visible row.
+
+  3.3 Why Previous Fix Attempt Failed:
+  -------------------------------------------
+  The condition: IF ( lw_sclvl MOD 7 = 1 AND p_scen = 'G' AND p_chng = 'X' )
+
+  This blocks POSI for NORMAL upload because p_chng = 'X' is FALSE when
+  p_chng is initial. Normal upload needs POSI to fire (unchanged).
+
+  3.4 Correct Fix Approach:
+  -------------------------------------------
+  The POSI guard must:
+  a) Allow POSI unconditionally for normal upload (p_chng is initial)
+  b) Allow POSI unconditionally for non-G scenarios
+  c) Restrict POSI to page boundaries ONLY for reupload p_scen = 'G'
+
+4. AFFECTED CODE LOCATION
+================================================================================
+  Program   : ZLOG_RATE_UPLOAD_E_P_CLS (Local Class Implementation)
+  Form      : FILL_DEF_SCALE
+  Block     : ELSE block (for scenarios other than 'E'/'O')
+  Change    : ONLY the POSI BDC block (lines ~4912-4928 in new version)
+
+  NOTE: The first block (p_scen = 'E'/'O') is NOT changed.
+  Normal upload behavior is NOT changed for ANY scenario.
+
+5. CORRECTION DETAILS
+================================================================================
+
+  Location: ELSE block of FILL_DEF_SCALE, POSI BDC block
+  (after scale value formatting ENDIF, before READ TABLE gt_colm_map)
+
+  --- CURRENT CODE (DEFECTIVE) -------------------------------------------
+
+      ENDIF.
+
+      PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+      PERFORM bdc_field       USING 'BDC_OKCODE'
+                                    '=POSI'.
+      PERFORM bdc_field       USING 'BDC_CURSOR'
+                                    'VL01(01)'.
+      PERFORM bdc_dynpro      USING 'SAPLWMMB' '0200'.
+      PERFORM bdc_field       USING 'BDC_CURSOR'
+                                    'Y_CHAR_VAL'.
+      PERFORM bdc_field       USING 'BDC_OKCODE'
+                                    '=ENTR'.
+*    PERFORM bdc_field       USING 'X_CHAR_VAL'
+*                                  'AMOUNT'.
+      PERFORM bdc_field       USING 'Y_CHAR_VAL' lw_val_tmp."lw_scaval_9.
+      PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+      PERFORM bdc_field       USING 'BDC_OKCODE'
+                                    '/00'.
+*      ENDIF.
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+
+  --- CORRECTED CODE -----------------------------------------------------
+
+      ENDIF.
+
+*>>>>> START FIX: Guard POSI for reupload p_scen = 'G' <<<<<
+*     - Normal upload (p_chng initial): p_chng IS INITIAL = TRUE -> POSI fires (unchanged)
+*     - Reupload non-G scenarios: p_scen NE 'G' = TRUE -> POSI fires (unchanged)
+*     - Reupload p_scen = 'G': both FALSE -> check MOD 7 -> POSI only at page boundaries
+      IF ( p_chng IS INITIAL OR p_scen NE 'G' )
+         OR ( lw_sclvl MOD 7 = 1 AND lw_sclvl GT 1 ).
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '=POSI'.
+        PERFORM bdc_field       USING 'BDC_CURSOR'
+                                      'VL01(01)'.
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '0200'.
+        PERFORM bdc_field       USING 'BDC_CURSOR'
+                                      'Y_CHAR_VAL'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '=ENTR'.
+*    PERFORM bdc_field       USING 'X_CHAR_VAL'
+*                                  'AMOUNT'.
+        PERFORM bdc_field       USING 'Y_CHAR_VAL' lw_val_tmp."lw_scaval_9.
+        PERFORM bdc_dynpro      USING 'SAPLWMMB' '6000'.
+        PERFORM bdc_field       USING 'BDC_OKCODE'
+                                      '/00'.
+      ENDIF.
+*>>>>> END FIX <<<<<
+
+      READ TABLE gt_colm_map INTO gw_colm_map
+
+6. LOGIC VERIFICATION
+================================================================================
+
+  POSI Guard: IF ( p_chng IS INITIAL OR p_scen NE 'G' )
+                 OR ( lw_sclvl MOD 7 = 1 AND lw_sclvl GT 1 ).
+
+  6.1  NORMAL UPLOAD (p_chng is initial) - ALL SCENARIOS:
+  -------------------------------------------------------
+  p_chng IS INITIAL = TRUE -> first OR satisfied -> POSI ALWAYS FIRES
+  ** BEHAVIOR UNCHANGED - exactly same as current working code **
+
+  6.2  REUPLOAD (p_chng = 'X') with p_scen = 'E', 'O', 'P', 'F':
+  -------------------------------------------------------
+  p_scen NE 'G' = TRUE -> first OR satisfied -> POSI ALWAYS FIRES
+  ** BEHAVIOR UNCHANGED **
+
+  6.3  REUPLOAD (p_chng = 'X') with p_scen = 'G':
+  -------------------------------------------------------
+  p_chng IS INITIAL = FALSE, p_scen NE 'G' = FALSE
+  -> first part is FALSE -> checks second part:
+     lw_sclvl MOD 7 = 1 AND lw_sclvl GT 1
+
+  +----------+------------------+-----------+----------------------------+
+  | Level    | Condition Result | POSI?     | Explanation                |
+  +----------+------------------+-----------+----------------------------+
+  | 1        | MOD=1, NOT GT 1  | NO        | First page, no scroll     |
+  | 2-7      | (ELSE branch)    | N/A       | Doesn't enter outer IF    |
+  | 8        | MOD=1, GT 1      | YES       | Scroll to page 2          |
+  | 9        | MOD=2            | NO        | Same page, no scroll      |
+  | 10       | MOD=3            | NO        | Same page, no scroll      |
+  | 11       | MOD=4            | NO        | Same page, no scroll      |
+  | 12       | MOD=5            | NO        | Same page, no scroll      |
+  | 13       | MOD=6            | NO        | Same page, no scroll      |
+  | 14       | MOD=0            | NO        | Same page, no scroll      |
+  | 15       | MOD=1, GT 1      | YES       | Scroll to page 3          |
+  | 16-21    | MOD != 1         | NO        | Same page, no scroll      |
+  | 22       | MOD=1, GT 1      | YES       | Scroll to page 4          |
+  +----------+------------------+-----------+----------------------------+
+
+  ** POSI fires at 8, 15, 22, 29, 36, 43, 50, 57, 64 = correct boundaries **
+  ** Error "VL01(5) is not an input field" is resolved **
+
+7. IMPACT ANALYSIS
+================================================================================
+
+  +------------------------------+--------------------+--------------------+
+  | Scenario                     | Before Fix         | After Fix          |
+  +------------------------------+--------------------+--------------------+
+  | Normal upload (any p_scen)   | Working            | UNCHANGED          |
+  | Reupload p_scen = 'E'       | Not reported       | UNCHANGED          |
+  | Reupload p_scen = 'O'       | Not reported       | UNCHANGED          |
+  | Reupload p_scen = 'P'       | Not reported       | UNCHANGED          |
+  | Reupload p_scen = 'F'       | Not reported       | UNCHANGED          |
+  | Reupload p_scen = 'G'       | ERROR - VL01(5)    | FIXED              |
+  +------------------------------+--------------------+--------------------+
+
+  Only ONE change is made: a single IF/ENDIF wrapper around the POSI BDC
+  block in the ELSE section of FILL_DEF_SCALE. No other code is modified.
+
+8. TESTING SCENARIOS
+================================================================================
+
+  8.1  Primary Test (Defect Fix Verification):
+       - Set p_scen = 'G' (RIL G BOL)
+       - Check p_chng = 'X' (Reupload)
+       - Upload a rate file with scale values (>7 scale levels)
+       - EXPECTED: BDC completes without VL01(5) error
+       - EXPECTED: All scale levels are correctly populated
+
+  8.2  Regression Test - Normal Upload p_scen = 'G':
+       - Set p_scen = 'G' (RIL G BOL)
+       - Uncheck p_chng (Normal upload)
+       - Upload rate file with scale values (>7 scale levels)
+       - EXPECTED: Works exactly as before (no change in behavior)
+
+  8.3  Regression Test - Normal Upload Other Scenarios:
+       - Test p_scen = 'E', 'O', 'P', 'F' without reupload
+       - EXPECTED: Works exactly as before (no change in behavior)
+
+  8.4  Edge Cases:
+       - Reupload p_scen = 'G' with exactly 7 scale levels (no scroll)
+       - Reupload p_scen = 'G' with 8 scale levels (first scroll)
+       - Reupload p_scen = 'G' with 14 scale levels (2 full pages)
+       - Reupload p_scen = 'G' with 15+ scale levels (3rd page scroll)
+
+9. TRANSPORT REQUEST
+================================================================================
+  To be assigned after code review and approval.
+
+================================================================================
+                          END OF TECHNICAL SPECIFICATION
+================================================================================
